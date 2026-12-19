@@ -4,8 +4,8 @@
 # eventually merged by a person whose whole contribution was pressing the
 # button after the checks had already answered. A pull request that genuinely
 # needs a person first gets the `no-automerge` label; it is read when a run
-# starts and once a day by the sweep, and while it is on, nothing here touches
-# the pull request.
+# starts, again right before each merge, and once a day by the sweep, and while
+# it is on, nothing here touches the pull request.
 #
 # This file is deliberately identical in every repository here, and deliberately
 # NOT a reusable workflow pulled from sapn95/.github: a workflow that merges to
@@ -19,14 +19,20 @@
 # speaks for nothing, so the merge additionally waits until every check that
 # is not this workflow's own has passed or been skipped.
 #
-# Nothing from the pull request is checked out or executed, so `pull_request`
-# (not the riskier `pull_request_target`) is the right trigger. Dependabot runs
+# The trigger is `pull_request_target`, so the workflow that runs is always the
+# one on the base branch. With `pull_request` a person with push access could
+# edit this file on a Dependabot branch, and the edited copy would run with the
+# write token below and skip the commit checks. That is only safe because
+# nothing from the pull request is ever checked out or executed here: the job
+# talks to the API and nothing else, and it must stay that way. Dependabot runs
 # start from a read-only token, which the permissions block below raises —
-# GitHub's documented recipe for this job.
+# GitHub's documented recipe for this job. The definition comes from the base
+# branch, but the run and its checks still hang on the pull request's head
+# commit, so the exclusion of "our own" checks below is needed here too.
 name: dependabot auto-merge
 
 on:
-  pull_request:
+  pull_request_target:
   # The daily catch-up, see the `reconcile` job.
   schedule:
     - cron: "23 5 * * *"
@@ -48,7 +54,7 @@ jobs:
   auto-merge:
     name: auto-merge
     if: >-
-      github.event_name == 'pull_request' &&
+      github.event_name == 'pull_request_target' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       !contains(github.event.pull_request.labels.*.name, 'no-automerge')
     runs-on: ubuntu-latest
@@ -72,8 +78,11 @@ jobs:
       # that commit would then ride into main on Dependabot's ticket. So check
       # the authorship of every commit and bail out if one is not Dependabot's.
       # The author login comes from the commit's email, which anyone with push
-      # access could set to Dependabot's — so require a valid signature too.
-      # Dependabot signs all of its commits.
+      # access could set to Dependabot's. A signature alone does not fix that:
+      # their own key verifies their own commit. So require a valid signature
+      # AND a committer that is GitHub's web-flow or Dependabot itself, which
+      # a person cannot sign as. The job's `if` already requires the pull
+      # request itself to be opened by dependabot[bot].
       - name: who wrote the commits on this branch
         id: commits
         env:
@@ -92,13 +101,19 @@ jobs:
           # another.
           head_sha="$(jq -r '.[-1].sha // ""' <<<"$commits")"
           authors="$(jq -r '[.[] | .author.login // "unknown"] | unique | join(",")' <<<"$commits")"
-          signed="$(jq -r '[.[] | .commit.verification.verified] | all' <<<"$commits")"
-          if [ "$head_sha" = "$SHA" ] && [ "$authors" = 'dependabot[bot]' ] && [ "$signed" = 'true' ]; then
+          signed="$(jq -r '[.[] | (.commit.verification.verified == true and .commit.verification.reason == "valid")] | all' <<<"$commits")"
+          # The committer, not the author, is what GitHub binds a signature to.
+          # A person with push access can write dependabot[bot] into the author
+          # field and sign with their own key: that commit is "verified" and
+          # its author reads as Dependabot. It cannot be signed as web-flow,
+          # GitHub's key, which is what signs Dependabot's commits.
+          committers_ok="$(jq -r '[.[] | .committer.login // "unknown"] | all(. == "web-flow" or . == "dependabot[bot]")' <<<"$commits")"
+          if [ "$head_sha" = "$SHA" ] && [ "$authors" = 'dependabot[bot]' ] && [ "$signed" = 'true' ] && [ "$committers_ok" = 'true' ]; then
             echo "clean=true" >> "$GITHUB_OUTPUT"
           else
             echo "clean=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Not auto-merging: head=$head_sha (expected $SHA),"
-            echo "::notice::authors=$authors, all signed=$signed. Merge it by hand."
+            echo "::notice::authors=$authors, all valid-signed=$signed, committers ok=$committers_ok. Merge it by hand."
           fi
 
       - name: wait until every other check is green
@@ -172,20 +187,23 @@ jobs:
                 else "pending" end;
               [ ($runs[] | select([.check_suite.id] | inside($ours) | not) | runstate),
                 ($statuses[] | statusstate) ]
-              | "\((map(select(. != "pass")) | length)) \((map(select(. == "fail")) | length))"')"; then
-              unhappy="${counts%% *}"
-              failed="${counts##* }"
+              | "\((map(select(. != "pass")) | length)) \((map(select(. == "fail")) | length)) \(length)"')"; then
+              read -r unhappy failed total <<<"$counts"
             else
               echo "::warning::Could not read the checks on this commit — leaving the pull request open."
               unhappy=""
               failed=""
+              total=""
             fi
             case "$state" in
               CLEAN | UNSTABLE)
                 # Mergeable. CLEAN vouches for the required checks and UNSTABLE
                 # for even less, so both wait for the rollup: merge only when
-                # nothing but this job is still unhappy.
-                if [ "${unhappy:-1}" = "0" ]; then
+                # nothing but this job is still unhappy. Zero unhappy out of zero
+                # is not a green: checks register after the pull request opens,
+                # and an empty list is the state before any of them has, so at
+                # least one other check must have reported.
+                if [ "${unhappy:-1}" = "0" ] && [ "${total:-0}" -ge 1 ]; then
                   echo "green=true" >> "$GITHUB_OUTPUT"
                   exit 0
                 fi
@@ -223,7 +241,23 @@ jobs:
         # --match-head-commit: merge exactly the commit whose authorship and
         # checks were verified. Anything pushed during the poll aborts the merge
         # instead of riding in unchecked.
-        run: gh pr merge --squash --delete-branch --match-head-commit "$SHA" "$PR_URL"
+        run: |
+          set -euo pipefail
+          # The label was read when the run started; the poll can take half an
+          # hour and adding `no-automerge` triggers no new run. Read it again
+          # right before merging, and leave the pull request open if the read
+          # fails. --match-head-commit guards the commit, not the hold.
+          if ! labels="$(gh pr view "$PR_URL" --json labels --jq '[.labels[].name] | join(",")')"; then
+            echo "::warning::Could not read the labels — leaving the pull request open."
+            exit 0
+          fi
+          case ",$labels," in
+            *,no-automerge,*)
+              echo "::notice::no-automerge was added while waiting — leaving the pull request open."
+              exit 0
+              ;;
+          esac
+          gh pr merge --squash --delete-branch --match-head-commit "$SHA" "$PR_URL"
 
   # A pull request whose checks finished after the poll gave up — or that went
   # green only on a later re-run — gets no further pull_request event, so
@@ -250,8 +284,9 @@ jobs:
         run: |
           set -euo pipefail
           prs="$(gh pr list --repo "$REPO" --author 'app/dependabot' \
-            --state open --limit 100 --json number,headRefOid,labels |
-            jq -r '.[] | select(any(.labels[]; .name == "no-automerge") | not)
+            --state open --limit 100 --json number,headRefOid,labels,author |
+            jq -r '.[] | select(.author.login == "app/dependabot" or .author.login == "dependabot[bot]")
+                       | select(any(.labels[]; .name == "no-automerge") | not)
                        | "\(.number) \(.headRefOid)"')"
           if [ -z "$prs" ]; then
             echo "Nothing open without a hold."
@@ -264,10 +299,12 @@ jobs:
             commits="$(gh api "repos/$REPO/pulls/$pr/commits?per_page=100" </dev/null || echo '[]')"
             head_sha="$(jq -r '.[-1].sha // ""' <<<"$commits")"
             authors="$(jq -r '[.[] | .author.login // "unknown"] | unique | join(",")' <<<"$commits")"
-            signed="$(jq -r '[.[] | .commit.verification.verified] | all' <<<"$commits")"
-            if [ "$head_sha" != "$sha" ] || [ "$authors" != 'dependabot[bot]' ] || [ "$signed" != 'true' ]; then
+            signed="$(jq -r '[.[] | (.commit.verification.verified == true and .commit.verification.reason == "valid")] | all' <<<"$commits")"
+            # See the auto-merge job: the signature is bound to the committer.
+            committers_ok="$(jq -r '[.[] | .committer.login // "unknown"] | all(. == "web-flow" or . == "dependabot[bot]")' <<<"$commits")"
+            if [ "$head_sha" != "$sha" ] || [ "$authors" != 'dependabot[bot]' ] || [ "$signed" != 'true' ] || [ "$committers_ok" != 'true' ]; then
               echo "::notice::PR #$pr: head=$head_sha (listed $sha),"
-              echo "::notice::authors=$authors, all signed=$signed — left for review."
+              echo "::notice::authors=$authors, all valid-signed=$signed, committers ok=$committers_ok — left for review."
               continue
             fi
             # UNKNOWN is what GitHub says while it is still working out the
@@ -316,13 +353,28 @@ jobs:
                   else "pending" end;
                 [ ($runs[] | select([.check_suite.id] | inside($ours) | not) | runstate),
                   ($statuses[] | statusstate) ]
-                | map(select(. != "pass")) | length')"; then
-                [ "$unhappy" = "0" ] && state=READY
+                | "\(map(select(. != "pass")) | length) \(length)"')"; then
+                read -r unhappy total <<<"$unhappy"
+                # At least one other check must have reported; see the
+                # auto-merge job.
+                if [ "$unhappy" = "0" ] && [ "$total" -ge 1 ]; then state=READY; fi
               else
                 echo "::warning::PR #$pr: could not read the checks — left open."
               fi
             fi
             if [ "$state" = 'READY' ]; then
+              # The label list above is from the start of the sweep and this
+              # loop can run for minutes. Read it again right before merging.
+              if ! labels="$(gh pr view "$pr" --repo "$REPO" --json labels --jq '[.labels[].name] | join(",")' </dev/null)"; then
+                echo "::warning::PR #$pr: could not read the labels — left open."
+                continue
+              fi
+              case ",$labels," in
+                *,no-automerge,*)
+                  echo "::notice::PR #$pr: no-automerge was added during the sweep — left open."
+                  continue
+                  ;;
+              esac
               # A rebase between listing and merging makes this fail by design —
               # note it and move on to the next one.
               gh pr merge --repo "$REPO" --squash --delete-branch --match-head-commit "$sha" "$pr" </dev/null ||
