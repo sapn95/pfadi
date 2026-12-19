@@ -19,20 +19,19 @@
 # speaks for nothing, so the merge additionally waits until every check that
 # is not this workflow's own has passed or been skipped.
 #
-# The trigger is `pull_request_target`, so the workflow that runs is always the
-# one on the base branch. With `pull_request` a person with push access could
-# edit this file on a Dependabot branch, and the edited copy would run with the
-# write token below and skip the commit checks. That is only safe because
-# nothing from the pull request is ever checked out or executed here: the job
-# talks to the API and nothing else, and it must stay that way. Dependabot runs
-# start from a read-only token, which the permissions block below raises —
-# GitHub's documented recipe for this job. The definition comes from the base
-# branch, but the run and its checks still hang on the pull request's head
-# commit, so the exclusion of "our own" checks below is needed here too.
+# The trigger is `pull_request`, not `pull_request_target`. GitHub blocks the
+# latter on public repositories unless an Actions policy allows it: the copies
+# that used it in December 2026 ended in `startup_failure` and never ran, and
+# zizmor rejects it as well. The cost of `pull_request` is that a person with
+# push access could edit this file on a Dependabot branch and skip the commit
+# checks; where main has required checks, those still hold such a merge.
+# Nothing from the pull request is checked out or executed here. Dependabot runs
+# start from a read-only token, which the permissions block below raises,
+# GitHub's documented recipe for this job.
 name: dependabot auto-merge
 
 on:
-  pull_request_target:
+  pull_request:
   # The daily catch-up, see the `reconcile` job.
   schedule:
     - cron: "23 5 * * *"
@@ -54,7 +53,7 @@ jobs:
   auto-merge:
     name: auto-merge
     if: >-
-      github.event_name == 'pull_request_target' &&
+      github.event_name == 'pull_request' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       !contains(github.event.pull_request.labels.*.name, 'no-automerge')
     runs-on: ubuntu-latest
