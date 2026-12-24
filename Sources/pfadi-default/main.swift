@@ -382,8 +382,17 @@ func apply() throws {
     try writeLauncher(iconFrom: bundle)
     print("==> put \(launcherURL().path) where Spotlight looks")
 
-    try writeShellBlock()
-    print("==> `open .` in \(profileURL().lastPathComponent) now goes to pfadi")
+    var wroteBlock = true
+    do {
+        try writeShellBlock()
+        print("==> `open .` in \(profileURL().lastPathComponent) now goes to pfadi")
+    } catch {
+        // Said, and the rest still happens, as with the file viewer below. A
+        // profile that cannot be read or written, a link into a folder that is
+        // read only for one, is no reason to leave the other steps undone.
+        wroteBlock = false
+        print("==> left \(profileURL().lastPathComponent) alone: \(error.localizedDescription)")
+    }
 
     pointDockTile(at: bundle)
 
@@ -430,7 +439,9 @@ func apply() throws {
             application, `open .` in a terminal, and Spotlight.
             """)
     }
-    print("\nOpen a new terminal, or run: source \(profileURL().path)")
+    if wroteBlock {
+        print("\nOpen a new terminal, or run: source \(profileURL().path)")
+    }
 }
 
 func undo() throws {
