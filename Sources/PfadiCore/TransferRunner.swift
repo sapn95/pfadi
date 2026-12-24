@@ -65,6 +65,18 @@ public final class TransferRunner {
             // is worse than none of it.
             var skippedRoots: [URL] = []
 
+            // A folder that keeps both lands under another name, and the plan
+            // was made before anybody said so: everything inside it is still
+            // planned underneath the name that was taken. Without this only
+            // the folder itself moved over, empty, and its contents went into
+            // the one that was already there.
+            //
+            // One at a time is enough. The plan lists a folder and then all
+            // that is inside it, so the first item that is not inside ends the
+            // renaming, and a second folder of the same name starts again from
+            // where it was planned.
+            var renamedRoot: (planned: URL, actual: URL)?
+
             for item in plan.items {
                 if cancelled.isSet { break }
 
@@ -74,6 +86,14 @@ public final class TransferRunner {
                 }
 
                 var destination = item.destination
+                if let root = renamedRoot {
+                    if let landing = Self.relocated(item.destination, under: root) {
+                        destination = landing
+                    } else {
+                        renamedRoot = nil
+                    }
+                }
+                let planned = destination
                 if let resolution = resolutions[item.destination] {
                     switch resolution {
                     case .skip:
@@ -85,15 +105,32 @@ public final class TransferRunner {
                         destination = folder.appendingPathComponent(
                             Transfer.keepBothName(
                                 for: item.destination, in: folder, fileManager: fileManager))
-                    case .replace where item.source.path == item.destination.path:
+                    case .replace where Self.isOneFile(item.source, item.destination):
                         // Duplicating a file into the folder it is already in
                         // collides with itself. Replace would trash the source
                         // and then copy from the trash, so it becomes the only
                         // answer that makes sense.
+                        //
+                        // Asked of the disk, not read off the two paths: the
+                        // same file reached through a link, or typed in other
+                        // capitals, is still the file that would be cleared
+                        // away to make room for itself.
                         let folder = item.destination.deletingLastPathComponent()
                         destination = folder.appendingPathComponent(
                             Transfer.keepBothName(
                                 for: item.destination, in: folder, fileManager: fileManager))
+
+                    case .replace where Self.holds(item.destination, item.source):
+                        // What is in the way is a folder the source is inside:
+                        // foo/foo, taken one level up, lands on the foo it is
+                        // in. Clearing that takes the source with it, into the
+                        // trash or for good where there is none, and leaves
+                        // nothing to copy. So it stays, this is said, and what
+                        // is inside the source is not placed either.
+                        let name = item.source.lastPathComponent
+                        failed.append((item.source, "\(name) cannot replace the folder it is in"))
+                        skippedRoots.append(item.destination)
+                        continue
 
                     case .replace:
                         switch Self.makeRoom(at: item.destination, fileManager: fileManager) {
@@ -119,6 +156,9 @@ public final class TransferRunner {
                             continue
                         }
                     }
+                }
+                if item.isDirectory, destination.path != planned.path {
+                    renamedRoot = (planned: item.destination, actual: destination)
                 }
 
                 DispatchQueue.main.async {
@@ -188,6 +228,29 @@ public final class TransferRunner {
         }
     }
 
+    /// Where something lands once the folder it was planned into has another
+    /// name, or nil when it was not planned into that folder at all.
+    ///
+    /// Component by component and on the plan's own paths, so `/a/bc` is not
+    /// taken for something inside `/a/b`, and nothing depends on what is on the
+    /// disk by now.
+    private static func relocated(
+        _ destination: URL,
+        under root: (planned: URL, actual: URL)
+    ) -> URL? {
+        let wanted = destination.pathComponents
+        let above = root.planned.pathComponents
+        guard wanted.count > above.count, Array(wanted.prefix(above.count)) == above else {
+            return nil
+        }
+
+        var landing = root.actual
+        for name in wanted.dropFirst(above.count) {
+            landing = landing.appendingPathComponent(name)
+        }
+        return landing
+    }
+
     /// What became of something that was in the way of a replacement.
     private enum Displacement {
         /// Nothing was there.
@@ -233,6 +296,69 @@ public final class TransferRunner {
         } catch {
             return .refused(error.localizedDescription)
         }
+    }
+
+    /// Which file a path leads to: the volume, and the file's number on it.
+    ///
+    /// Two paths for one file differ as text whenever one of them runs through
+    /// a link, or was typed in other capitals on a volume that takes them for
+    /// the same. These two numbers do not.
+    private struct FileIdentity: Equatable {
+        let volume: dev_t
+        let file: ino_t
+    }
+
+    /// The identity of what is at a path, or nil when nothing is there.
+    ///
+    /// Without following links it is the entry itself, so a link is the link
+    /// and not what it points at.
+    private static func identity(atPath path: String, followingLinks: Bool) -> FileIdentity? {
+        var info = stat()
+        if followingLinks {
+            guard stat(path, &info) == 0 else { return nil }
+        } else {
+            guard lstat(path, &info) == 0 else { return nil }
+        }
+        return FileIdentity(volume: info.st_dev, file: info.st_ino)
+    }
+
+    /// Whether two paths lead to one file, however each of them is spelled.
+    ///
+    /// A second name for the same file, a hard link, counts as that file too.
+    /// Replace then makes a copy beside it where it could have replaced, which
+    /// loses nothing.
+    private static func isOneFile(_ one: URL, _ other: URL) -> Bool {
+        if one.path == other.path { return true }
+        guard let first = identity(atPath: one.path, followingLinks: false) else { return false }
+        return identity(atPath: other.path, followingLinks: false) == first
+    }
+
+    /// Whether clearing `place` would take `source` with it, because the source
+    /// is somewhere inside that folder.
+    ///
+    /// Read off the two paths first, and then asked of the disk for every
+    /// folder above the source, because the paths alone do not always say so.
+    private static func holds(_ place: URL, _ source: URL) -> Bool {
+        if Transfer.isAncestor(place, of: source) { return true }
+        guard let wanted = identity(atPath: place.path, followingLinks: false) else {
+            return false
+        }
+
+        // The folders above the source, twice over. Once as its path is
+        // written, links followed: a link to the folder in the way leads into
+        // it all the same. And once as the folders really lie, because a path
+        // that runs through a link names the link and what is above the link,
+        // not what is above the place the link leads to.
+        let written = Array(source.pathComponents.dropLast())
+        let real = source.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
+        for names in [written, real] {
+            // The nearest folder first, up to the root.
+            for depth in stride(from: names.count, to: 0, by: -1) {
+                let above = NSString.path(withComponents: Array(names.prefix(depth)))
+                if identity(atPath: above, followingLinks: true) == wanted { return true }
+            }
+        }
+        return false
     }
 
     private static func perform(

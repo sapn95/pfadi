@@ -645,6 +645,17 @@ is there and refuses one file leaves that file where it is and reports what it
 said, because a refusal that may be gone a second later is no reason to destroy
 what somebody was replacing.
 
+Replace does not clear a folder to make room for something that is inside it,
+nor a file to make room for itself. `foo/foo` taken one level up lands on the
+`foo` it is in, and clearing that folder would take the source with it: it is
+left alone and the status line says the item cannot replace the folder it is in.
+A file pasted onto itself becomes a copy beside it, and so does a second name
+for the same file, a hard link. Both are asked of the disk rather than read off
+the two paths, which differ as soon as one of them runs through a symbolic link
+or was typed in other capitals. Each item is asked about on its own: when two
+items are pasted together and the first replaces a folder that the second is
+still in, the second goes with that folder.
+
 Copies go through `copyfile` with `COPYFILE_CLONE`. On APFS that is a
 constant-time copy sharing blocks until one side is written to, so duplicating
 twenty gigabytes costs no time and no disk, and it carries the extended
@@ -812,6 +823,13 @@ launching a version that is no longer installed. A launcher is neither.
 its bundle identifier says pfadi wrote it, `NSFileViewer` is cleared only if it
 still names pfadi, and the shell block is cut out from between its markers so
 the rest of the profile survives byte for byte.
+
+The profile is read and written as bytes, so one that is not UTF-8 keeps every
+byte. A profile that is a symbolic link stays a link: the block goes into the
+file the link points at, which may be a file in a repository of dotfiles, with
+the path of this Mac's `pfadi` in it. A profile that cannot be read or written
+is left alone and said so, the other steps still happen, and the command ends
+with a status above 0.
 
 ## Show in Finder
 
