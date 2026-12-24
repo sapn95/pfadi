@@ -414,6 +414,39 @@ enum TransferSuites {
             }
         }
 
+        Harness.suite("transfer: nor when the link leads to a folder further inside it") {
+            try withSandbox(["data", "home"], directories: ["data", "home"]) { root in
+                let data = root.appendingPathComponent("data")
+                let inner = data.appendingPathComponent("foo/sub/foo")
+                try FileManager.default.createDirectory(
+                    at: inner, withIntermediateDirectories: true)
+                try Data("inner".utf8).write(to: inner.appendingPathComponent("a.txt"))
+                // A shortcut to a folder inside data/foo. Seen through it, nothing
+                // in the path of the source says that data/foo lies above it: the
+                // folders the path names are the shortcut and what is above that.
+                let shortcut = root.appendingPathComponent("home/shortcut")
+                try FileManager.default.createSymbolicLink(
+                    at: shortcut, withDestinationURL: data.appendingPathComponent("foo/sub"))
+
+                let plan = Transfer.plan(
+                    [shortcut.appendingPathComponent("foo")], into: data, kind: .copy)
+                guard let collision = plan.conflicts.first else {
+                    Harness.expect(false, "the folder it is in is in the way")
+                    return
+                }
+                let outcome = runSynchronously(
+                    plan, resolutions: [collision: .replace],
+                    fileManager: TrashlessFileManager())
+
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: inner.appendingPathComponent("a.txt"), encoding: .utf8),
+                    "inner", "what was to be copied is still there")
+                Harness.expect(outcome.replacedForGood.isEmpty, "nothing was removed for good")
+                Harness.expectEqual(outcome.failed.count, 1, "and the refusal is reported")
+            }
+        }
+
         Harness.suite("transfer: a file is the same file by any other path") {
             try withSandbox(["real"], directories: ["real"]) { root in
                 let real = root.appendingPathComponent("real")
