@@ -343,6 +343,144 @@ enum TransferSuites {
             }
         }
 
+        Harness.suite("transfer: a folder is not cleared to make room for what is inside it") {
+            try withSandbox(["foo"], directories: ["foo"]) { root in
+                let outer = root.appendingPathComponent("foo")
+                let inner = outer.appendingPathComponent("foo")
+                try FileManager.default.createDirectory(
+                    at: inner, withIntermediateDirectories: true)
+                try Data("inner".utf8).write(to: inner.appendingPathComponent("a.txt"))
+                try Data("outer".utf8).write(to: outer.appendingPathComponent("b.txt"))
+
+                // foo/foo moved up one level lands on foo, the folder it is in.
+                let plan = Transfer.plan([inner], into: root, kind: .move)
+                guard let collision = plan.conflicts.first else {
+                    Harness.expect(false, "the folder it is in is in the way")
+                    return
+                }
+                // The bug: Replace cleared the outer folder first, and what was
+                // to be moved went with it. Where there is no trash that was the
+                // whole folder, for good, with nothing left to move.
+                let outcome = runSynchronously(
+                    plan, resolutions: [collision: .replace],
+                    fileManager: TrashlessFileManager())
+
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: inner.appendingPathComponent("a.txt"), encoding: .utf8),
+                    "inner", "what was to be moved is still where it was")
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: outer.appendingPathComponent("b.txt"), encoding: .utf8),
+                    "outer", "and so is the rest of the folder it is in")
+                Harness.expect(outcome.replacedForGood.isEmpty, "nothing was removed for good")
+                Harness.expectEqual(outcome.failed.count, 1, "it is reported once, for the folder")
+                Harness.expect(
+                    outcome.failed.first?.1.contains("cannot replace the folder it is in") == true,
+                    "with the reason, got \(outcome.failed.first?.1 ?? "nothing")")
+                Harness.expectEqual(outcome.skipped, 1, "and the file inside is skipped with it")
+            }
+        }
+
+        Harness.suite("transfer: nor when a link hides that it is the same folder") {
+            try withSandbox(["real"], directories: ["real"]) { root in
+                let real = root.appendingPathComponent("real")
+                let inner = real.appendingPathComponent("foo/foo")
+                try FileManager.default.createDirectory(
+                    at: inner, withIntermediateDirectories: true)
+                try Data("inner".utf8).write(to: inner.appendingPathComponent("a.txt"))
+                // The same folder under a second name, which is what a symbolic
+                // link gives it. The two paths no longer say that one is inside
+                // the other.
+                let link = root.appendingPathComponent("link")
+                try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+
+                let plan = Transfer.plan(
+                    [link.appendingPathComponent("foo/foo")], into: real, kind: .copy)
+                guard let collision = plan.conflicts.first else {
+                    Harness.expect(false, "the folder it is in is in the way")
+                    return
+                }
+                let outcome = runSynchronously(
+                    plan, resolutions: [collision: .replace],
+                    fileManager: TrashlessFileManager())
+
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: inner.appendingPathComponent("a.txt"), encoding: .utf8),
+                    "inner", "what was to be copied is still there")
+                Harness.expect(outcome.replacedForGood.isEmpty, "nothing was removed for good")
+                Harness.expectEqual(outcome.failed.count, 1, "and the refusal is reported")
+            }
+        }
+
+        Harness.suite("transfer: nor when the link leads to a folder further inside it") {
+            try withSandbox(["data", "home"], directories: ["data", "home"]) { root in
+                let data = root.appendingPathComponent("data")
+                let inner = data.appendingPathComponent("foo/sub/foo")
+                try FileManager.default.createDirectory(
+                    at: inner, withIntermediateDirectories: true)
+                try Data("inner".utf8).write(to: inner.appendingPathComponent("a.txt"))
+                // A shortcut to a folder inside data/foo. Seen through it, nothing
+                // in the path of the source says that data/foo lies above it: the
+                // folders the path names are the shortcut and what is above that.
+                let shortcut = root.appendingPathComponent("home/shortcut")
+                try FileManager.default.createSymbolicLink(
+                    at: shortcut, withDestinationURL: data.appendingPathComponent("foo/sub"))
+
+                let plan = Transfer.plan(
+                    [shortcut.appendingPathComponent("foo")], into: data, kind: .copy)
+                guard let collision = plan.conflicts.first else {
+                    Harness.expect(false, "the folder it is in is in the way")
+                    return
+                }
+                let outcome = runSynchronously(
+                    plan, resolutions: [collision: .replace],
+                    fileManager: TrashlessFileManager())
+
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: inner.appendingPathComponent("a.txt"), encoding: .utf8),
+                    "inner", "what was to be copied is still there")
+                Harness.expect(outcome.replacedForGood.isEmpty, "nothing was removed for good")
+                Harness.expectEqual(outcome.failed.count, 1, "and the refusal is reported")
+            }
+        }
+
+        Harness.suite("transfer: a file is the same file by any other path") {
+            try withSandbox(["real"], directories: ["real"]) { root in
+                let real = root.appendingPathComponent("real")
+                let file = real.appendingPathComponent("only.txt")
+                try Data("only".utf8).write(to: file)
+                let link = root.appendingPathComponent("link")
+                try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+
+                // Pasted from the link into the folder itself: the file is in
+                // its own way, and the two paths do not say so.
+                let plan = Transfer.plan(
+                    [link.appendingPathComponent("only.txt")], into: real, kind: .copy)
+                guard let collision = plan.conflicts.first else {
+                    Harness.expect(false, "the file is in its own way")
+                    return
+                }
+                // The bug: the paths differ, so Replace removed the file to make
+                // room for itself and then had nothing to copy.
+                let outcome = runSynchronously(
+                    plan, resolutions: [collision: .replace],
+                    fileManager: TrashlessFileManager())
+
+                Harness.expect(outcome.failed.isEmpty, "nothing failed, got \(outcome.failed)")
+                Harness.expect(outcome.replacedForGood.isEmpty, "nothing was removed for good")
+                Harness.expectEqual(
+                    try? String(contentsOf: file, encoding: .utf8), "only",
+                    "the file is still there")
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: real.appendingPathComponent("only copy.txt"), encoding: .utf8),
+                    "only", "with a copy next to it, as for any file pasted where it is")
+            }
+        }
+
         Harness.suite("transfer: replacing a file with itself keeps both instead") {
             try withSandbox(["only.txt"]) { root in
                 let file = root.appendingPathComponent("only.txt")
