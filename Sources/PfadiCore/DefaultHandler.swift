@@ -100,21 +100,26 @@ public enum DefaultHandler {
     /// Here rather than in the command, so that what happens to somebody's
     /// profile can be tested with a file that is not theirs.
     public static func writeBlock(command: String, toProfileAt url: URL) throws {
-        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        // The file behind a link, not the link. A file written atomically is a
+        // new file renamed over the old name, which would take the place of a
+        // link into a folder of dotfiles and leave the file there behind.
+        let file = url.resolvingSymlinksInPath()
+        var text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         text = removingBlock(from: text)
         if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
         text += "\n" + shellBlock(command: command) + "\n"
-        try text.write(to: url, atomically: true, encoding: .utf8)
+        try text.write(to: file, atomically: true, encoding: .utf8)
     }
 
     /// Takes the block back out of the profile at `url`.
     ///
     /// False when there was nothing of ours in it, and then nothing is written.
     public static func removeBlock(fromProfileAt url: URL) throws -> Bool {
-        guard let text = try? String(contentsOf: url, encoding: .utf8),
+        let file = url.resolvingSymlinksInPath()
+        guard let text = try? String(contentsOf: file, encoding: .utf8),
             text.contains(markerStart)
         else { return false }
-        try removingBlock(from: text).write(to: url, atomically: true, encoding: .utf8)
+        try removingBlock(from: text).write(to: file, atomically: true, encoding: .utf8)
         return true
     }
 

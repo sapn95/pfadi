@@ -51,6 +51,62 @@ enum DefaultHandlerSuites {
                 "refused rather than crashing in somebody's login shell")
         }
 
+        Harness.suite("profile: one that is not UTF-8 keeps every byte") {
+            try withSandbox([]) { root in
+                let url = root.appendingPathComponent("zshrc")
+                // A comment with an umlaut as Latin-1 writes it: one byte, 0xFC,
+                // which is not UTF-8. A prompt from an older Mac does the same.
+                var original = Data("# f".utf8)
+                original.append(0xFC)
+                original.append(Data("r mich\nexport EDITOR=vim\n".utf8))
+                try original.write(to: url)
+
+                // The bug: read as text, this profile could not be read, and one
+                // that could not be read was taken for none. The block was then
+                // written over it and the rest was gone.
+                let command = "'/opt/homebrew/bin/pfadi'"
+                try DefaultHandler.writeBlock(command: command, toProfileAt: url)
+
+                let block = Data("\n\(DefaultHandler.shellBlock(command: command))\n".utf8)
+                Harness.expectEqual(
+                    try Data(contentsOf: url), original + block,
+                    "the block is added after what was there, and that is untouched")
+
+                Harness.expect(
+                    try DefaultHandler.removeBlock(fromProfileAt: url), "undo finds the block")
+                Harness.expectEqual(
+                    try Data(contentsOf: url), original + Data("\n".utf8),
+                    "and takes it out again, leaving what was there and one empty line")
+            }
+        }
+
+        Harness.suite("profile: one that cannot be read is left alone") {
+            try withSandbox(["zshrc"]) { root in
+                let url = root.appendingPathComponent("zshrc")
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: 0o000], ofItemAtPath: url.path)
+                // An account that may read everything reads this too, and then
+                // there is nothing here to check.
+                guard !FileManager.default.isReadableFile(atPath: url.path) else { return }
+
+                // The bug again, by another road: any failure to read counted
+                // as an empty profile, and the write went ahead.
+                var stopped = false
+                do {
+                    try DefaultHandler.writeBlock(command: "pfadi", toProfileAt: url)
+                } catch {
+                    stopped = true
+                }
+                Harness.expect(stopped, "apply stops rather than writing over it")
+
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600], ofItemAtPath: url.path)
+                Harness.expectEqual(
+                    try? String(contentsOf: url, encoding: .utf8), "x",
+                    "and what was in the profile is still there")
+            }
+        }
+
         Harness.suite("profile: a linked profile is written through the link") {
             try withSandbox(["dotfiles", "home"], directories: ["dotfiles", "home"]) { root in
                 // A profile kept in a folder of dotfiles and linked into the
