@@ -64,6 +64,18 @@ public final class TransferRunner {
             // is worse than none of it.
             var skippedRoots: [URL] = []
 
+            // A folder that keeps both lands under another name, and the plan
+            // was made before anybody said so: everything inside it is still
+            // planned underneath the name that was taken. Without this only
+            // the folder itself moved over, empty, and its contents went into
+            // the one that was already there.
+            //
+            // One at a time is enough. The plan lists a folder and then all
+            // that is inside it, so the first item that is not inside ends the
+            // renaming, and a second folder of the same name starts again from
+            // where it was planned.
+            var renamedRoot: (planned: URL, actual: URL)?
+
             for item in plan.items {
                 if cancelled.isSet { break }
 
@@ -73,6 +85,14 @@ public final class TransferRunner {
                 }
 
                 var destination = item.destination
+                if let root = renamedRoot {
+                    if let landing = Self.relocated(item.destination, under: root) {
+                        destination = landing
+                    } else {
+                        renamedRoot = nil
+                    }
+                }
+                let planned = destination
                 if let resolution = resolutions[item.destination] {
                     switch resolution {
                     case .skip:
@@ -136,6 +156,9 @@ public final class TransferRunner {
                         }
                     }
                 }
+                if item.isDirectory, destination.path != planned.path {
+                    renamedRoot = (planned: item.destination, actual: destination)
+                }
 
                 DispatchQueue.main.async {
                     progress(
@@ -195,6 +218,29 @@ public final class TransferRunner {
             )
             DispatchQueue.main.async { completion(outcome) }
         }
+    }
+
+    /// Where something lands once the folder it was planned into has another
+    /// name, or nil when it was not planned into that folder at all.
+    ///
+    /// Component by component and on the plan's own paths, so `/a/bc` is not
+    /// taken for something inside `/a/b`, and nothing depends on what is on the
+    /// disk by now.
+    private static func relocated(
+        _ destination: URL,
+        under root: (planned: URL, actual: URL)
+    ) -> URL? {
+        let wanted = destination.pathComponents
+        let above = root.planned.pathComponents
+        guard wanted.count > above.count, Array(wanted.prefix(above.count)) == above else {
+            return nil
+        }
+
+        var landing = root.actual
+        for name in wanted.dropFirst(above.count) {
+            landing = landing.appendingPathComponent(name)
+        }
+        return landing
     }
 
     /// What became of something that was in the way of a replacement.
