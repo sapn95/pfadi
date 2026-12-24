@@ -111,9 +111,15 @@ public final class Favourites {
 
     /// Records a share that was connected to, so getting back to it is a
     /// click rather than remembering how it was spelled.
+    ///
+    /// Without a password that was typed into the address: this list is a
+    /// plain preference file.
     public func rememberServer(_ url: URL) {
-        let text = url.absoluteString
-        var updated = preferences.servers.filter { $0 != text }
+        let clean = NetworkShare.withoutPassword(url)
+        // Not kept at all rather than kept with it, should the cut ever fail.
+        guard clean.password == nil else { return }
+        let text = clean.absoluteString
+        var updated = storedServers().filter { $0 != text }
         updated.insert(text, at: 0)
         preferences.servers = Array(updated.prefix(Self.recentsLimit))
     }
@@ -125,14 +131,37 @@ public final class Favourites {
     /// time you connect.
     @discardableResult
     public func forgetServer(_ url: URL) -> Bool {
-        let text = url.absoluteString
-        let before = preferences.servers
+        let text = NetworkShare.withoutPassword(url).absoluteString
+        let before = storedServers()
         preferences.servers = before.filter { $0 != text }
         return preferences.servers.count != before.count
     }
 
     public func servers() -> [URL] {
-        preferences.servers.compactMap(URL.init(string:))
+        storedServers().compactMap(URL.init(string:))
+    }
+
+    /// The stored list, with no password left in it.
+    ///
+    /// An earlier version kept an address exactly as it was typed. Such an
+    /// entry is read without its password, and the list is written back the
+    /// first time that changes anything, so the password leaves the preference
+    /// file as well and not only what is shown.
+    private func storedServers() -> [String] {
+        let kept = preferences.servers
+        var clean: [String] = []
+        for text in kept {
+            var entry = text
+            if let url = URL(string: text) {
+                let cut = NetworkShare.withoutPassword(url)
+                // One that cannot be cut is dropped, not kept with it.
+                guard cut.password == nil else { continue }
+                entry = cut.absoluteString
+            }
+            if !clean.contains(entry) { clean.append(entry) }
+        }
+        if clean != kept { preferences.servers = clean }
+        return clean
     }
 
     /// Cloud folders, discovered rather than configured.

@@ -65,7 +65,7 @@ These are substituted, one argument at a time:
 | `{share}` | `projects` |
 | `{user}` | from the address, or from whatever asked |
 | `{scheme}` | `smb`, `nfs`, `afp` |
-| `{url}` | the whole address |
+| `{url}` | the whole address, without a password that was typed into it |
 
 ## Proton Pass
 
