@@ -51,6 +51,40 @@ enum DefaultHandlerSuites {
                 "refused rather than crashing in somebody's login shell")
         }
 
+        Harness.suite("profile: a linked profile is written through the link") {
+            try withSandbox(["dotfiles", "home"], directories: ["dotfiles", "home"]) { root in
+                // A profile kept in a folder of dotfiles and linked into the
+                // home directory, which is what stow and its relatives set up.
+                let kept = root.appendingPathComponent("dotfiles/zshrc")
+                try Data("export EDITOR=vim\n".utf8).write(to: kept)
+                let link = root.appendingPathComponent("home/.zshrc")
+                try FileManager.default.createSymbolicLink(at: link, withDestinationURL: kept)
+
+                // The bug: a file written "atomically" is a new file renamed
+                // over the old name, and that takes the place of the link, not
+                // of what it points at. The link became a file of its own and
+                // the one in the folder of dotfiles never changed again.
+                try DefaultHandler.writeBlock(command: "pfadi", toProfileAt: link)
+
+                Harness.expect(
+                    (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil,
+                    "the link is still a link")
+                Harness.expect(
+                    (try? String(contentsOf: kept, encoding: .utf8))?
+                        .contains(DefaultHandler.markerStart) == true,
+                    "and the file it points at holds the block")
+
+                Harness.expect(
+                    try DefaultHandler.removeBlock(fromProfileAt: link), "undo finds the block")
+                Harness.expect(
+                    (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil,
+                    "and leaves the link a link as well")
+                Harness.expectEqual(
+                    try? String(contentsOf: kept, encoding: .utf8), "export EDITOR=vim\n\n",
+                    "with the file behind it as it was, but for the empty line before the block")
+            }
+        }
+
         Harness.suite("profile: a path with a quote in it cannot break out") {
             // The whole reason for shellQuoted: this text becomes a function in
             // somebody's login shell, and a path is data, not code.

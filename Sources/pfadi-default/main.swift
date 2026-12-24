@@ -197,12 +197,7 @@ func profileHasBlock() -> Bool {
 }
 
 func writeShellBlock() throws {
-    let url = profileURL()
-    var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-    text = DefaultHandler.removingBlock(from: text)
-    if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-    text += "\n" + DefaultHandler.shellBlock(command: launchCommand()) + "\n"
-    try text.write(to: url, atomically: true, encoding: .utf8)
+    try DefaultHandler.writeBlock(command: launchCommand(), toProfileAt: profileURL())
 }
 
 // MARK: - The launcher
@@ -448,11 +443,7 @@ func undo() throws {
     }
 
     let url = profileURL()
-    if let text = try? String(contentsOf: url, encoding: .utf8),
-        text.contains(DefaultHandler.markerStart)
-    {
-        try DefaultHandler.removingBlock(from: text)
-            .write(to: url, atomically: true, encoding: .utf8)
+    if try DefaultHandler.removeBlock(fromProfileAt: url) {
         print("==> removed the shell function from \(url.lastPathComponent)")
     } else {
         print("==> \(url.lastPathComponent) had nothing of ours in it")
