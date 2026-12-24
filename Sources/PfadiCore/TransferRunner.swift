@@ -13,7 +13,8 @@ public final class TransferRunner {
     }
 
     public struct Outcome: Sendable {
-        /// What was created, newest last. Undo walks this backwards.
+        /// What this run made, newest last. Undo walks this backwards, so a
+        /// folder that was only found at the destination is never on it.
         public let created: [URL]
         /// Sources that were moved, and where they came from.
         public let moved: [(from: URL, to: URL)]
@@ -167,10 +168,17 @@ public final class TransferRunner {
                             currentName: item.source.lastPathComponent))
                 }
 
+                // Asked before the folder is made. Making one that is already
+                // there is not an error, so it used to be listed as created
+                // beside the ones this transfer really made, and undo takes back
+                // whatever is on that list: a folder that had been there all
+                // along went with everything in it, for good where there is no
+                // trash.
+                let wasThere = item.isDirectory && Self.isFolder(destination, fileManager)
                 do {
                     try Self.perform(
                         item, to: destination, kind: plan.kind, fileManager: fileManager)
-                    created.append(destination)
+                    if !wasThere { created.append(destination) }
                     if plan.kind == .move {
                         // A folder is recreated rather than moved, so its
                         // source is dealt with at the end once it is empty.
@@ -378,6 +386,13 @@ public final class TransferRunner {
         }
 
         try Self.clone(item.source, to: destination)
+    }
+
+    /// Whether a folder is already at this place.
+    private static func isFolder(_ url: URL, _ fileManager: FileManager) -> Bool {
+        var isDirectory: ObjCBool = false
+        return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
     }
 
     /// `copyfile` with COPYFILE_CLONE rather than FileManager.
