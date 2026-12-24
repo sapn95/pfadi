@@ -371,7 +371,9 @@ func status() {
     }
 }
 
-func apply() throws {
+/// False when a step had to be left out. The others are done all the same, and
+/// the command then ends with a status that says so.
+func apply() throws -> Bool {
     guard let bundle = findBundle() else {
         print("cannot find Pfadi.app. Set PFADI_APP to it and try again.")
         exit(1)
@@ -442,9 +444,11 @@ func apply() throws {
     if wroteBlock {
         print("\nOpen a new terminal, or run: source \(profileURL().path)")
     }
+    return wroteBlock
 }
 
-func undo() throws {
+/// False when a step had to be left out, as for `apply`.
+func undo() throws -> Bool {
     if FileManager.default.fileExists(atPath: launcherURL().path) {
         if launcherIsOurs() {
             try FileManager.default.removeItem(at: launcherURL())
@@ -455,6 +459,7 @@ func undo() throws {
     }
 
     let url = profileURL()
+    var profileDone = true
     do {
         if try DefaultHandler.removeBlock(fromProfileAt: url) {
             print("==> removed the shell function from \(url.lastPathComponent)")
@@ -464,6 +469,7 @@ func undo() throws {
     } catch {
         // Said, and the rest of undo still happens. A profile that cannot be
         // read may well hold the block, so "nothing of ours" would be a guess.
+        profileDone = false
         print("==> left \(url.lastPathComponent) alone: \(error.localizedDescription)")
     }
 
@@ -491,11 +497,12 @@ func undo() throws {
     guard let finder = NSWorkspace.shared.urlForApplication(withBundleIdentifier: finderBundleID)
     else {
         print("  could not find Finder, which is a sentence nobody expected to write")
-        return
+        return profileDone
     }
     for claim in Claim.all where claim.currentHandler == pfadiBundleID {
         row(claim.what, claim.setHandler(at: finder).describedByPfadi)
     }
+    return profileDone
 }
 
 // MARK: - The credential command
@@ -595,7 +602,9 @@ if arguments.count > 1 {
 
 switch arguments.first {
 case "apply":
-    try apply()
+    // A step that was left out is said where it happens. The status says it
+    // again, because that is what a script reads.
+    if try !apply() { exit(1) }
 case "dock":
     guard let bundle = findBundle() else {
         print("cannot find Pfadi.app. Set PFADI_APP to it and try again.")
@@ -603,7 +612,7 @@ case "dock":
     }
     pointDockTile(at: bundle)
 case "undo":
-    try undo()
+    if try !undo() { exit(1) }
 case "status", nil:
     status()
     if arguments.first == nil {

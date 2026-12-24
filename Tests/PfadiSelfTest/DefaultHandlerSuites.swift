@@ -113,6 +113,9 @@ enum DefaultHandlerSuites {
                 // home directory, which is what stow and its relatives set up.
                 let kept = root.appendingPathComponent("dotfiles/zshrc")
                 try Data("export EDITOR=vim\n".utf8).write(to: kept)
+                // Nobody else may read it: people keep tokens in a profile.
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600], ofItemAtPath: kept.path)
                 let link = root.appendingPathComponent("home/.zshrc")
                 try FileManager.default.createSymbolicLink(at: link, withDestinationURL: kept)
 
@@ -129,12 +132,20 @@ enum DefaultHandlerSuites {
                     (try? String(contentsOf: kept, encoding: .utf8))?
                         .contains(DefaultHandler.markerStart) == true,
                     "and the file it points at holds the block")
+                let written = try FileManager.default.attributesOfItem(atPath: kept.path)
+                Harness.expectEqual(
+                    written[.posixPermissions] as? Int, 0o600,
+                    "which is still a file nobody else may read")
 
                 Harness.expect(
                     try DefaultHandler.removeBlock(fromProfileAt: link), "undo finds the block")
                 Harness.expect(
                     (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil,
                     "and leaves the link a link as well")
+                let restored = try FileManager.default.attributesOfItem(atPath: kept.path)
+                Harness.expectEqual(
+                    restored[.posixPermissions] as? Int, 0o600,
+                    "and the mode of the file as it was")
                 Harness.expectEqual(
                     try? String(contentsOf: kept, encoding: .utf8), "export EDITOR=vim\n\n",
                     "with the file behind it as it was, but for the empty line before the block")
