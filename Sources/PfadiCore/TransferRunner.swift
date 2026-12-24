@@ -336,12 +336,19 @@ public final class TransferRunner {
             return false
         }
 
-        // The nearest folder first, up to the root. Links are followed here: a
-        // link to the folder in the way leads into it all the same.
-        let names = source.pathComponents
-        for depth in stride(from: names.count - 1, to: 0, by: -1) {
-            let above = NSString.path(withComponents: Array(names.prefix(depth)))
-            if identity(atPath: above, followingLinks: true) == wanted { return true }
+        // The folders above the source, twice over. Once as its path is
+        // written, links followed: a link to the folder in the way leads into
+        // it all the same. And once as the folders really lie, because a path
+        // that runs through a link names the link and what is above the link,
+        // not what is above the place the link leads to.
+        let written = Array(source.pathComponents.dropLast())
+        let real = source.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
+        for names in [written, real] {
+            // The nearest folder first, up to the root.
+            for depth in stride(from: names.count, to: 0, by: -1) {
+                let above = NSString.path(withComponents: Array(names.prefix(depth)))
+                if identity(atPath: above, followingLinks: true) == wanted { return true }
+            }
         }
         return false
     }
