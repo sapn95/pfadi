@@ -824,6 +824,13 @@ its bundle identifier says pfadi wrote it, `NSFileViewer` is cleared only if it
 still names pfadi, and the shell block is cut out from between its markers so
 the rest of the profile survives byte for byte.
 
+The profile is read and written as bytes, so one that is not UTF-8 keeps every
+byte. A profile that is a symbolic link stays a link: the block goes into the
+file the link points at, which may be a file in a repository of dotfiles, with
+the path of this Mac's `pfadi` in it. A profile that cannot be read or written
+is left alone and said so, the other steps still happen, and the command ends
+with a status above 0.
+
 ## Show in Finder
 
 Once pfadi is the system's file viewer, the polite call for this —
