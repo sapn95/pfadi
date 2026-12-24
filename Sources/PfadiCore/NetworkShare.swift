@@ -23,6 +23,23 @@ public enum NetworkShare {
         return share
     }
 
+    /// The address without a password in it.
+    ///
+    /// `smb://user:password@filer/share` is a thing people type and paste, and
+    /// the connection is made with it as typed. Everything that keeps the
+    /// address or shows it again gets this instead: the list of servers is a
+    /// plain preference file, its entries come back as tooltips, and the
+    /// arguments of the credential command can be read by anything that lists
+    /// processes. The user stays, because it is part of how the share is
+    /// reached.
+    public static func withoutPassword(_ url: URL) -> URL {
+        guard url.password != nil,
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return url }
+        parts.password = nil
+        return parts.url ?? url
+    }
+
     /// cifs is smb under an older name, and both turn up in people's notes.
     public static let schemes = ["smb", "cifs", "nfs", "afp", "ftp", "ftps", "http", "https"]
 
