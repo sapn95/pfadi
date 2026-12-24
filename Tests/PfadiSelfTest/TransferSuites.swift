@@ -662,6 +662,75 @@ enum TransferSuites {
                     "and the folder that stayed behind is named, got \(outcome.failed)")
             }
         }
+
+        Harness.suite("transfer: a folder that was already there is not one the copy made") {
+            try withSandbox(["tree", "target"], directories: ["tree", "target"]) { root in
+                let manager = FileManager.default
+                let coming = root.appendingPathComponent("tree/sub")
+                let there = root.appendingPathComponent("target/tree/sub")
+                for folder in [coming, there] {
+                    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+                }
+                try Data("new".utf8).write(to: coming.appendingPathComponent("b.txt"))
+                try Data("old".utf8).write(to: there.appendingPathComponent("kept.txt"))
+
+                // Making a folder that exists is not an error, so the folders a
+                // copy merely found were listed as created beside the ones it
+                // made. Undo takes back whatever is on that list.
+                let plan = Transfer.plan(
+                    [root.appendingPathComponent("tree")],
+                    into: root.appendingPathComponent("target"), kind: .copy)
+                let outcome = runSynchronously(plan)
+
+                Harness.expect(outcome.failed.isEmpty, "the copy itself went through")
+                Harness.expectEqual(
+                    outcome.created.map(\.lastPathComponent), ["b.txt"],
+                    "only the file is listed as made, not the folders it went into")
+
+                // What undo does with that list where there is no trash to
+                // soften it: on a share, or in a folder a cloud provider syncs.
+                for url in outcome.created.reversed() {
+                    _ = try? FileOperations.discard(url, fileManager: TrashlessFileManager())
+                }
+                Harness.expect(
+                    !manager.fileExists(atPath: there.appendingPathComponent("b.txt").path),
+                    "undo takes back the file that was copied")
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: there.appendingPathComponent("kept.txt"), encoding: .utf8),
+                    "old",
+                    "and leaves the folder that was there, with what was in it")
+            }
+        }
+
+        Harness.suite("transfer: a move into folders that were there still clears its source") {
+            try withSandbox(["tree", "target"], directories: ["tree", "target"]) { root in
+                let manager = FileManager.default
+                let coming = root.appendingPathComponent("tree/sub")
+                let there = root.appendingPathComponent("target/tree/sub")
+                for folder in [coming, there] {
+                    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+                }
+                try Data("new".utf8).write(to: coming.appendingPathComponent("b.txt"))
+                try Data("old".utf8).write(to: there.appendingPathComponent("kept.txt"))
+
+                let plan = Transfer.plan(
+                    [root.appendingPathComponent("tree")],
+                    into: root.appendingPathComponent("target"), kind: .move)
+                let outcome = runSynchronously(plan)
+
+                Harness.expect(outcome.failed.isEmpty, "nothing failed")
+                Harness.expectEqual(
+                    outcome.created.map(\.lastPathComponent), ["b.txt"],
+                    "the folders it found are not listed as made here either")
+                Harness.expectEqual(
+                    outcome.emptiedSources.count, 2,
+                    "the two it emptied are gone and reported, so undo can put them back")
+                Harness.expect(
+                    !manager.fileExists(atPath: root.appendingPathComponent("tree").path),
+                    "and the folder that was moved is no longer where it was")
+            }
+        }
     }
 
     /// The runner is asynchronous by design. The tests are not.
