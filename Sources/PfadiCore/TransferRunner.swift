@@ -197,6 +197,53 @@ public final class TransferRunner {
         }
     }
 
+    /// What became of something that was in the way of a replacement.
+    private enum Displacement {
+        /// Nothing was there.
+        case nothingThere
+        /// It went to the trash, with where it landed when the system said.
+        case trashed(URL?)
+        /// There is no trash on that volume, so it was removed and nothing can
+        /// put it back.
+        case removedForGood
+        /// It is still there, with the reason it could not be got out of the way.
+        case refused(String)
+    }
+
+    /// Clears a destination so a replacement can be written where it was.
+    ///
+    /// This has to happen for Replace to mean anything: `copyfile` refuses a
+    /// destination that already exists and so does `rename(2)`, so leaving the
+    /// old one there turned Replace on a share into "File exists" with nothing
+    /// replaced at all.
+    ///
+    /// The trash where there is one, because a wrong answer in a replace dialog
+    /// should be recoverable, and removing it outright where there is none,
+    /// which is every share. Which of the two it is gets asked rather than found
+    /// out by failing: a trash that exists and refuses this one item is not a
+    /// reason to destroy what somebody was replacing, so that comes back as a
+    /// refusal and the item is left where it is.
+    private static func makeRoom(at destination: URL, fileManager: FileManager) -> Displacement {
+        guard fileManager.fileExists(atPath: destination.path) else { return .nothingThere }
+
+        if FileOperations.hasTrash(for: destination, fileManager: fileManager) {
+            // The checked call: macOS refuses the folders it keeps in a home
+            // directory by reporting success and doing nothing, and a replace
+            // that believed that would report the old one as recoverable.
+            switch FileOperations.trashChecking(destination, fileManager: fileManager) {
+            case .moved(let landed): return .trashed(landed)
+            case .refused(let why): return .refused(why)
+            }
+        }
+
+        do {
+            try fileManager.removeItem(at: destination)
+            return .removedForGood
+        } catch {
+            return .refused(error.localizedDescription)
+        }
+    }
+
     /// Which file a path leads to: the volume, and the file's number on it.
     ///
     /// Two paths for one file differ as text whenever one of them runs through
@@ -251,53 +298,6 @@ public final class TransferRunner {
             if identity(atPath: above, followingLinks: true) == wanted { return true }
         }
         return false
-    }
-
-    /// What became of something that was in the way of a replacement.
-    private enum Displacement {
-        /// Nothing was there.
-        case nothingThere
-        /// It went to the trash, with where it landed when the system said.
-        case trashed(URL?)
-        /// There is no trash on that volume, so it was removed and nothing can
-        /// put it back.
-        case removedForGood
-        /// It is still there, with the reason it could not be got out of the way.
-        case refused(String)
-    }
-
-    /// Clears a destination so a replacement can be written where it was.
-    ///
-    /// This has to happen for Replace to mean anything: `copyfile` refuses a
-    /// destination that already exists and so does `rename(2)`, so leaving the
-    /// old one there turned Replace on a share into "File exists" with nothing
-    /// replaced at all.
-    ///
-    /// The trash where there is one, because a wrong answer in a replace dialog
-    /// should be recoverable, and removing it outright where there is none,
-    /// which is every share. Which of the two it is gets asked rather than found
-    /// out by failing: a trash that exists and refuses this one item is not a
-    /// reason to destroy what somebody was replacing, so that comes back as a
-    /// refusal and the item is left where it is.
-    private static func makeRoom(at destination: URL, fileManager: FileManager) -> Displacement {
-        guard fileManager.fileExists(atPath: destination.path) else { return .nothingThere }
-
-        if FileOperations.hasTrash(for: destination, fileManager: fileManager) {
-            // The checked call: macOS refuses the folders it keeps in a home
-            // directory by reporting success and doing nothing, and a replace
-            // that believed that would report the old one as recoverable.
-            switch FileOperations.trashChecking(destination, fileManager: fileManager) {
-            case .moved(let landed): return .trashed(landed)
-            case .refused(let why): return .refused(why)
-            }
-        }
-
-        do {
-            try fileManager.removeItem(at: destination)
-            return .removedForGood
-        } catch {
-            return .refused(error.localizedDescription)
-        }
     }
 
     private static func perform(
