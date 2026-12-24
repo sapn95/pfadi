@@ -72,6 +72,16 @@ enum CredentialSuites {
                 "host, share and scheme")
         }
 
+        Harness.suite("credentials: a password in the address is not handed on") {
+            // The arguments of a running command can be read by anything on the
+            // machine that lists processes.
+            let command = CredentialCommand("get {url}")!
+            Harness.expectEqual(
+                command.arguments(for: URL(string: "smb://me:opensesame@filer.example.com/x")!),
+                ["get", "smb://me@filer.example.com/x"],
+                "the address goes to the command without it")
+        }
+
         Harness.suite("credentials: a user comes from the caller or from the address") {
             let command = CredentialCommand("get {user}")!
             Harness.expectEqual(

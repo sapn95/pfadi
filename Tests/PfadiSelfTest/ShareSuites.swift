@@ -302,6 +302,42 @@ extension ShareSuites {
                 "forgetting one that was never there changes nothing and says so")
         }
 
+        Harness.suite("servers: a password typed into the address is not kept") {
+            // smb://user:password@filer/share is a thing people type and paste.
+            // The list of servers is a plain preference file, and what is in it
+            // comes back as a tooltip in the sidebar and in the connect sheet.
+            let store = MemoryStore()
+            let favourites = Favourites(preferences: Preferences(store: store))
+            let typed = "smb://me:opensesame@filer.example.com/projects"
+            favourites.rememberServer(URL(string: typed)!)
+
+            Harness.expectEqual(
+                Preferences(store: store).servers, ["smb://me@filer.example.com/projects"],
+                "the user is kept, the password is not written down")
+            Harness.expectEqual(
+                favourites.servers().map(\.absoluteString),
+                ["smb://me@filer.example.com/projects"],
+                "and it does not come back from the list")
+
+            // What an earlier version wrote is still in the file.
+            Preferences(store: store).servers = [typed, "smb://filer.example.com/data"]
+            Harness.expectEqual(
+                favourites.servers().map(\.absoluteString),
+                ["smb://me@filer.example.com/projects", "smb://filer.example.com/data"],
+                "an entry stored with a password is read without it")
+            Harness.expectEqual(
+                Preferences(store: store).servers,
+                ["smb://me@filer.example.com/projects", "smb://filer.example.com/data"],
+                "and the password is cut out of the file as well")
+
+            Harness.expect(
+                favourites.forgetServer(URL(string: typed)!),
+                "it can be forgotten by the address as it was typed")
+            Harness.expectEqual(
+                favourites.servers().map(\.absoluteString), ["smb://filer.example.com/data"],
+                "leaving the other alone")
+        }
+
         Harness.suite("servers: the user is part of the address") {
             // It was dropped when a recent was picked, so connecting to a share
             // you reach as somebody else put you back to guessing.
