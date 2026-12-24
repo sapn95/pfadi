@@ -645,6 +645,13 @@ is there and refuses one file leaves that file where it is and reports what it
 said, because a refusal that may be gone a second later is no reason to destroy
 what somebody was replacing.
 
+Replace never clears away what it is about to copy. `foo/foo` taken one level up
+lands on the `foo` it is in, and clearing that folder would take the source with
+it: it is left alone and the status line says the item cannot replace the folder
+it is in. A file pasted onto itself becomes a copy beside it. Both are asked of
+the disk rather than read off the two paths, which differ as soon as one of them
+runs through a symbolic link or was typed in other capitals.
+
 Copies go through `copyfile` with `COPYFILE_CLONE`. On APFS that is a
 constant-time copy sharing blocks until one side is written to, so duplicating
 twenty gigabytes costs no time and no disk, and it carries the extended
