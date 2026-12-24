@@ -362,6 +362,122 @@ enum TransferSuites {
             }
         }
 
+        Harness.suite("transfer: keeping both of a folder keeps what is inside it together") {
+            try withSandbox(["tree", "target"], directories: ["tree", "target"]) { root in
+                let tree = root.appendingPathComponent("tree")
+                let sub = tree.appendingPathComponent("sub")
+                try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+                try Data("new".utf8).write(to: tree.appendingPathComponent("a.txt"))
+                try Data("deep".utf8).write(to: sub.appendingPathComponent("b.txt"))
+                let target = root.appendingPathComponent("target")
+                let existing = target.appendingPathComponent("tree")
+                try FileManager.default.createDirectory(
+                    at: existing, withIntermediateDirectories: true)
+                try Data("old".utf8).write(to: existing.appendingPathComponent("a.txt"))
+
+                let plan = Transfer.plan([tree], into: target, kind: .copy)
+                guard let collision = plan.conflicts.first else {
+                    Harness.expect(false, "the folder already there is a collision")
+                    return
+                }
+                // The bug: Keep Both renamed the folder and nothing under it.
+                // An empty "tree copy" appeared, and the files were copied into
+                // the folder that was already there, the ones that fitted.
+                let outcome = runSynchronously(plan, resolutions: [collision: .keepBoth])
+
+                Harness.expect(outcome.failed.isEmpty, "nothing failed, got \(outcome.failed)")
+                let kept = target.appendingPathComponent("tree copy")
+                Harness.expectEqual(
+                    try? String(contentsOf: kept.appendingPathComponent("a.txt"), encoding: .utf8),
+                    "new", "the file is in the folder with the new name")
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: kept.appendingPathComponent("sub/b.txt"), encoding: .utf8),
+                    "deep", "and so is the one further down")
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: existing.appendingPathComponent("a.txt"), encoding: .utf8),
+                    "old", "the folder that was there still holds what it held")
+                Harness.expectEqual(
+                    (try? FileManager.default.contentsOfDirectory(atPath: existing.path)) ?? [],
+                    ["a.txt"], "and nothing was put into it")
+            }
+        }
+
+        Harness.suite("transfer: a folder duplicated where it is takes its contents along") {
+            try withSandbox(["tree"], directories: ["tree"]) { root in
+                let tree = root.appendingPathComponent("tree")
+                let sub = tree.appendingPathComponent("sub")
+                try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+                try Data("mine".utf8).write(to: sub.appendingPathComponent("b.txt"))
+
+                let plan = Transfer.plan([tree], into: root, kind: .copy)
+                guard let collision = plan.conflicts.first else {
+                    Harness.expect(false, "a folder pasted where it is collides with itself")
+                    return
+                }
+                // Replace, which a folder colliding with itself turns into Keep
+                // Both. That was done for the folder alone: the copy came out
+                // empty and every file inside failed with "File exists", having
+                // been copied onto itself.
+                let outcome = runSynchronously(plan, resolutions: [collision: .replace])
+
+                Harness.expect(outcome.failed.isEmpty, "nothing failed, got \(outcome.failed)")
+                Harness.expectEqual(
+                    try? String(
+                        contentsOf: root.appendingPathComponent("tree copy/sub/b.txt"),
+                        encoding: .utf8),
+                    "mine", "the duplicate holds the file")
+                Harness.expectEqual(
+                    try? String(contentsOf: sub.appendingPathComponent("b.txt"), encoding: .utf8),
+                    "mine", "and the original still does")
+                Harness.expectEqual(
+                    outcome.created.map(\.lastPathComponent), ["tree copy", "sub", "b.txt"],
+                    "what was made is the duplicate and nothing of the original")
+                Harness.expect(
+                    !outcome.created.contains { $0.path == sub.path },
+                    "the original folder inside is not listed as something undo may take")
+            }
+        }
+
+        Harness.suite("transfer: a folder moved next to its namesake arrives whole") {
+            try withSandbox(["tree", "target"], directories: ["tree", "target"]) { root in
+                let tree = root.appendingPathComponent("tree")
+                try Data("new".utf8).write(to: tree.appendingPathComponent("a.txt"))
+                try Data("more".utf8).write(to: tree.appendingPathComponent("c.txt"))
+                let target = root.appendingPathComponent("target")
+                let existing = target.appendingPathComponent("tree")
+                try FileManager.default.createDirectory(
+                    at: existing, withIntermediateDirectories: true)
+                try Data("old".utf8).write(to: existing.appendingPathComponent("a.txt"))
+
+                let plan = Transfer.plan([tree], into: target, kind: .move)
+                guard let collision = plan.conflicts.first else {
+                    Harness.expect(false, "the folder already there is a collision")
+                    return
+                }
+                // A move is where this cost something: the file with a new name
+                // was moved into the folder that was already there, the one with
+                // a name in use stayed behind, and so did the folder it was in.
+                let outcome = runSynchronously(plan, resolutions: [collision: .keepBoth])
+
+                Harness.expect(outcome.failed.isEmpty, "nothing failed, got \(outcome.failed)")
+                let kept = target.appendingPathComponent("tree copy")
+                Harness.expectEqual(
+                    try? String(contentsOf: kept.appendingPathComponent("a.txt"), encoding: .utf8),
+                    "new", "the file with a name in use arrived under the new folder")
+                Harness.expectEqual(
+                    try? String(contentsOf: kept.appendingPathComponent("c.txt"), encoding: .utf8),
+                    "more", "and so did the other one")
+                Harness.expectEqual(
+                    (try? FileManager.default.contentsOfDirectory(atPath: existing.path)) ?? [],
+                    ["a.txt"], "nothing was moved into the folder that was there")
+                Harness.expect(
+                    !FileManager.default.fileExists(atPath: tree.path),
+                    "and the folder it all came from is gone, as a move means")
+            }
+        }
+
         Harness.suite("transfer: skipping a folder skips what is inside it") {
             try withSandbox(["source", "target"], directories: ["source", "target"]) { root in
                 let source = root.appendingPathComponent("source")
