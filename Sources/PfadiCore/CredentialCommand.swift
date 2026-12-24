@@ -77,7 +77,9 @@ public struct CredentialCommand: Equatable, Sendable {
             "{share}": NetworkShare.title(for: share),
             "{user}": user ?? share.user ?? "",
             "{scheme}": share.scheme ?? "",
-            "{url}": share.absoluteString,
+            // Never with a password that was typed into the address: these
+            // become the arguments of a process.
+            "{url}": NetworkShare.withoutPassword(share).absoluteString,
         ]
         return arguments.map { argument in
             var filled = argument
