@@ -79,20 +79,47 @@ public enum DefaultHandler {
     /// The whole point of the markers: somebody's shell profile is theirs, and
     /// `undo` has to give it back byte for byte apart from what we added.
     public static func removingBlock(from text: String) -> String {
-        guard let start = text.range(of: markerStart),
-            let end = text.range(of: markerEnd),
+        String(decoding: removingBlock(from: Data(text.utf8)), as: UTF8.self)
+    }
+
+    /// The same cut on the bytes of a profile, which is where it is made.
+    ///
+    /// A profile is not always UTF-8: one Latin-1 letter in a comment is
+    /// enough, and read as text such a file cannot be read at all. The markers
+    /// are plain ASCII, so they are found in the bytes and nothing else is ever
+    /// decoded.
+    public static func removingBlock(from profile: Data) -> Data {
+        guard let start = profile.range(of: Data(markerStart.utf8)),
+            let end = profile.range(of: Data(markerEnd.utf8)),
             // A hand-edited profile can hold the closing marker above the
             // opening one. An inverted range is not an error in Swift, it is a
             // trap, so this refuses rather than crashing in somebody's shell
             // profile.
             end.upperBound >= start.lowerBound
-        else { return text }
-        var cut = text
-        // Through the end of the marker line, and the newline after it.
-        let upTo =
-            text.index(end.upperBound, offsetBy: 1, limitedBy: text.endIndex) ?? end.upperBound
+        else { return profile }
+        // Through the end of the marker line, and the newline that ends it.
+        var upTo = end.upperBound
+        if upTo < profile.endIndex, profile[upTo] == UInt8(ascii: "\n") { upTo += 1 }
+        var cut = profile
         cut.removeSubrange(start.lowerBound..<upTo)
         return cut
+    }
+
+    /// The bytes of a profile with the block in it, in place of one already
+    /// there.
+    public static func addingBlock(to profile: Data, command: String) -> Data {
+        let newline = UInt8(ascii: "\n")
+        var result = removingBlock(from: profile)
+        if let last = result.last, last != newline { result.append(newline) }
+        result.append(newline)
+        result.append(Data(shellBlock(command: command).utf8))
+        result.append(newline)
+        return result
+    }
+
+    /// Whether the bytes of a profile hold the block.
+    public static func hasBlock(_ profile: Data) -> Bool {
+        profile.range(of: Data(markerStart.utf8)) != nil
     }
 
     /// Puts the block into the profile at `url`, in place of one already there.
@@ -104,22 +131,27 @@ public enum DefaultHandler {
         // new file renamed over the old name, which would take the place of a
         // link into a folder of dotfiles and leave the file there behind.
         let file = url.resolvingSymlinksInPath()
-        var text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-        text = removingBlock(from: text)
-        if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-        text += "\n" + shellBlock(command: command) + "\n"
-        try text.write(to: file, atomically: true, encoding: .utf8)
+        var profile = Data()
+        if FileManager.default.fileExists(atPath: file.path) {
+            // Not `try?`. A profile that is there and cannot be read was taken
+            // for an empty one, and the block was written over it.
+            profile = try Data(contentsOf: file)
+        }
+        try addingBlock(to: profile, command: command).write(to: file, options: .atomic)
     }
 
     /// Takes the block back out of the profile at `url`.
     ///
     /// False when there was nothing of ours in it, and then nothing is written.
+    /// A profile that is there and cannot be read is an error, because it may
+    /// well hold the block.
     public static func removeBlock(fromProfileAt url: URL) throws -> Bool {
         let file = url.resolvingSymlinksInPath()
-        guard let text = try? String(contentsOf: file, encoding: .utf8),
-            text.contains(markerStart)
-        else { return false }
-        try removingBlock(from: text).write(to: file, atomically: true, encoding: .utf8)
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        let profile = try Data(contentsOf: file)
+        let cut = removingBlock(from: profile)
+        guard cut != profile else { return false }
+        try cut.write(to: file, options: .atomic)
         return true
     }
 

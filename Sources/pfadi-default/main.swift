@@ -192,8 +192,9 @@ func profileURL() -> URL {
 }
 
 func profileHasBlock() -> Bool {
-    (try? String(contentsOf: profileURL(), encoding: .utf8))?
-        .contains(DefaultHandler.markerStart) ?? false
+    // Asked of the bytes, as apply and undo do, so that the three agree about
+    // a profile that is not UTF-8.
+    (try? Data(contentsOf: profileURL())).map(DefaultHandler.hasBlock) ?? false
 }
 
 func writeShellBlock() throws {
@@ -443,10 +444,16 @@ func undo() throws {
     }
 
     let url = profileURL()
-    if try DefaultHandler.removeBlock(fromProfileAt: url) {
-        print("==> removed the shell function from \(url.lastPathComponent)")
-    } else {
-        print("==> \(url.lastPathComponent) had nothing of ours in it")
+    do {
+        if try DefaultHandler.removeBlock(fromProfileAt: url) {
+            print("==> removed the shell function from \(url.lastPathComponent)")
+        } else {
+            print("==> \(url.lastPathComponent) had nothing of ours in it")
+        }
+    } catch {
+        // Said, and the rest of undo still happens. A profile that cannot be
+        // read may well hold the block, so "nothing of ours" would be a guess.
+        print("==> left \(url.lastPathComponent) alone: \(error.localizedDescription)")
     }
 
     // Only when it is ours. Somebody may have pointed the file viewer at a
