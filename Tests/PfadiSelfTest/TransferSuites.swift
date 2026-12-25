@@ -766,7 +766,8 @@ extension TransferSuites {
 
                 // The bug: no photo went back, nobody looked, and the folder they
                 // were still in was removed. On a share that is for good.
-                _ = TransferUndo.run(outcome, kind: .move, fileManager: TrashlessFileManager())
+                let left = TransferUndo.run(
+                    outcome, kind: .move, fileManager: TrashlessFileManager())
 
                 let there = share.appendingPathComponent("photos")
                 Harness.expectEqual(
@@ -777,6 +778,12 @@ extension TransferSuites {
                 Harness.expect(
                     manager.fileExists(atPath: there.appendingPathComponent("none yet").path),
                     "and the empty folder beside them, which is nowhere else now")
+                Harness.expectEqual(
+                    Set(left.map(\.url.lastPathComponent)),
+                    ["1.jpg", "2.jpg", "none yet", "photos"], "undo hands back all that stayed")
+                let said = TransferUndo.message(for: left, after: .move)
+                Harness.expect(
+                    said.hasPrefix("could not put back 4 items: "), "to be said, got \(said)")
             }
         }
 
@@ -798,7 +805,7 @@ extension TransferSuites {
                 // With a trash this time. The only copy went there without a word,
                 // which is better than gone and still not what undo was asked for.
                 let trash = root.appendingPathComponent("trash")
-                _ = TransferUndo.run(
+                let left = TransferUndo.run(
                     outcome, kind: .move, fileManager: OwnTrashFileManager(trash: trash))
 
                 Harness.expectEqual(
@@ -811,6 +818,10 @@ extension TransferSuites {
                     text(album.appendingPathComponent("b.txt")), "mine too",
                     "and the one beside it, which could go back, did")
                 Harness.expectEqual(names(in: trash), [], "nothing went to the trash")
+                let said = TransferUndo.message(for: left, after: .move)
+                Harness.expect(
+                    said.hasPrefix("could not put back a.txt, album: "),
+                    "and it says which ones stayed, got \(said)")
             }
         }
 
@@ -828,7 +839,8 @@ extension TransferSuites {
 
                 let outcome = runSynchronously(Transfer.plan([tree], into: to, kind: .move))
                 Harness.expect(outcome.failed.isEmpty, "the move itself went through")
-                _ = TransferUndo.run(outcome, kind: .move, fileManager: TrashlessFileManager())
+                let left = TransferUndo.run(
+                    outcome, kind: .move, fileManager: TrashlessFileManager())
 
                 Harness.expectEqual(
                     text(tree.appendingPathComponent("a.txt")), "a", "the file is back")
@@ -839,6 +851,7 @@ extension TransferSuites {
                     manager.fileExists(atPath: tree.appendingPathComponent("nothing in it").path),
                     "and the folder that was empty")
                 Harness.expectEqual(names(in: to), [], "nothing is left where it had gone")
+                Harness.expect(left.isEmpty, "and there is nothing to say, got \(left)")
             }
         }
     }
@@ -860,7 +873,8 @@ extension TransferSuites {
 
                 // The bug: the folder was taken back with whatever was in it by
                 // then, for good where there is no trash.
-                _ = TransferUndo.run(outcome, kind: .copy, fileManager: TrashlessFileManager())
+                let left = TransferUndo.run(
+                    outcome, kind: .copy, fileManager: TrashlessFileManager())
 
                 Harness.expectEqual(
                     text(there.appendingPathComponent("since.txt")), "theirs",
@@ -871,6 +885,10 @@ extension TransferSuites {
                     "and without the one further up")
                 Harness.expectEqual(
                     text(tree.appendingPathComponent("a.txt")), "a", "the original is untouched")
+                Harness.expectEqual(
+                    TransferUndo.message(for: left, after: .copy),
+                    "could not take away sub, tree: there is still something in it",
+                    "and it says which folders stayed and why")
             }
         }
 
@@ -886,14 +904,17 @@ extension TransferSuites {
                 try Data("y".utf8).write(to: second.appendingPathComponent("sub/y.txt"))
                 let to = root.appendingPathComponent("to")
 
-                // The second folder finds the first one already there, so one
-                // folder holds what came from both.
+                // The second folder finds the first one already there. Walking
+                // the list backwards would come to it with the file of the first
+                // still inside, and report a folder that goes a moment later.
                 let outcome = runSynchronously(
                     Transfer.plan([first, second], into: to, kind: .copy))
                 Harness.expectEqual(names(in: to), ["tree"], "both went into one folder")
-                _ = TransferUndo.run(outcome, kind: .copy, fileManager: TrashlessFileManager())
+                let left = TransferUndo.run(
+                    outcome, kind: .copy, fileManager: TrashlessFileManager())
 
                 Harness.expectEqual(names(in: to), [], "nothing is left of either")
+                Harness.expect(left.isEmpty, "and nothing is reported, got \(left)")
             }
         }
 
@@ -912,8 +933,9 @@ extension TransferSuites {
                     plan, resolutions: [existing: .replace], fileManager: manager)
                 Harness.expectEqual(text(existing), "x", "the new one is in place")
 
-                _ = TransferUndo.run(outcome, kind: .copy, fileManager: manager)
+                let left = TransferUndo.run(outcome, kind: .copy, fileManager: manager)
                 Harness.expectEqual(text(existing), "old", "and undo puts the old one back")
+                Harness.expect(left.isEmpty, "with nothing left to say, got \(left)")
             }
         }
     }
