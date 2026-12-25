@@ -735,3 +735,231 @@ extension TransferSuites {
         }
     }
 }
+
+extension TransferSuites {
+    /// ⌘Z after a copy or a move, above all when not everything can go back.
+    static func runUndo() {
+        undoingAMove()
+        undoingACopy()
+    }
+
+    private static func undoingAMove() {
+        Harness.suite("undo: a move stays where it is when its source has gone") {
+            try withSandbox(["stick", "share"], directories: ["stick", "share"]) { root in
+                let manager = FileManager.default
+                let stick = root.appendingPathComponent("stick")
+                let photos = stick.appendingPathComponent("photos")
+                try manager.createDirectory(
+                    at: photos.appendingPathComponent("none yet"),
+                    withIntermediateDirectories: true)
+                try Data("one".utf8).write(to: photos.appendingPathComponent("1.jpg"))
+                try Data("two".utf8).write(to: photos.appendingPathComponent("2.jpg"))
+                let share = root.appendingPathComponent("share")
+
+                let outcome = runSynchronously(Transfer.plan([photos], into: share, kind: .move))
+                Harness.expect(outcome.failed.isEmpty, "the move itself went through")
+
+                // The stick is pulled out: nothing is there any more, and nothing
+                // can be made there. A file in its place says both.
+                try manager.removeItem(at: stick)
+                manager.createFile(atPath: stick.path, contents: nil)
+
+                // The bug: no photo went back, nobody looked, and the folder they
+                // were still in was removed. On a share that is for good.
+                _ = TransferUndo.run(outcome, kind: .move, fileManager: TrashlessFileManager())
+
+                let there = share.appendingPathComponent("photos")
+                Harness.expectEqual(
+                    text(there.appendingPathComponent("1.jpg")), "one",
+                    "the first photo is still on the share")
+                Harness.expectEqual(
+                    text(there.appendingPathComponent("2.jpg")), "two", "and so is the second")
+                Harness.expect(
+                    manager.fileExists(atPath: there.appendingPathComponent("none yet").path),
+                    "and the empty folder beside them, which is nowhere else now")
+            }
+        }
+
+        Harness.suite("undo: a file whose name is in use again stays where it is") {
+            try withSandbox(["from", "to", "trash"], directories: ["from", "to", "trash"]) { root in
+                let manager = FileManager.default
+                let album = root.appendingPathComponent("from/album")
+                try manager.createDirectory(at: album, withIntermediateDirectories: true)
+                try Data("mine".utf8).write(to: album.appendingPathComponent("a.txt"))
+                try Data("mine too".utf8).write(to: album.appendingPathComponent("b.txt"))
+                let to = root.appendingPathComponent("to")
+
+                let outcome = runSynchronously(Transfer.plan([album], into: to, kind: .move))
+                Harness.expect(outcome.failed.isEmpty, "the move itself went through")
+
+                try manager.createDirectory(at: album, withIntermediateDirectories: true)
+                try Data("newer".utf8).write(to: album.appendingPathComponent("a.txt"))
+
+                // With a trash this time. The only copy went there without a word,
+                // which is better than gone and still not what undo was asked for.
+                let trash = root.appendingPathComponent("trash")
+                _ = TransferUndo.run(
+                    outcome, kind: .move, fileManager: OwnTrashFileManager(trash: trash))
+
+                Harness.expectEqual(
+                    text(to.appendingPathComponent("album/a.txt")), "mine",
+                    "the file that could not go back is where the move had put it")
+                Harness.expectEqual(
+                    text(album.appendingPathComponent("a.txt")), "newer",
+                    "the one that has its name now is untouched")
+                Harness.expectEqual(
+                    text(album.appendingPathComponent("b.txt")), "mine too",
+                    "and the one beside it, which could go back, did")
+                Harness.expectEqual(names(in: trash), [], "nothing went to the trash")
+            }
+        }
+
+        Harness.suite("undo: a move that can go back goes back whole") {
+            try withSandbox(["from", "to"], directories: ["from", "to"]) { root in
+                let manager = FileManager.default
+                let tree = root.appendingPathComponent("from/tree")
+                for folder in ["sub/deep", "nothing in it"] {
+                    try manager.createDirectory(
+                        at: tree.appendingPathComponent(folder), withIntermediateDirectories: true)
+                }
+                try Data("a".utf8).write(to: tree.appendingPathComponent("a.txt"))
+                try Data("b".utf8).write(to: tree.appendingPathComponent("sub/deep/b.txt"))
+                let to = root.appendingPathComponent("to")
+
+                let outcome = runSynchronously(Transfer.plan([tree], into: to, kind: .move))
+                Harness.expect(outcome.failed.isEmpty, "the move itself went through")
+                _ = TransferUndo.run(outcome, kind: .move, fileManager: TrashlessFileManager())
+
+                Harness.expectEqual(
+                    text(tree.appendingPathComponent("a.txt")), "a", "the file is back")
+                Harness.expectEqual(
+                    text(tree.appendingPathComponent("sub/deep/b.txt")), "b",
+                    "and so is the one further down")
+                Harness.expect(
+                    manager.fileExists(atPath: tree.appendingPathComponent("nothing in it").path),
+                    "and the folder that was empty")
+                Harness.expectEqual(names(in: to), [], "nothing is left where it had gone")
+            }
+        }
+    }
+
+    private static func undoingACopy() {
+        Harness.suite("undo: a copied folder stays when something was put into it since") {
+            try withSandbox(["tree", "target"], directories: ["tree", "target"]) { root in
+                let tree = root.appendingPathComponent("tree")
+                try FileManager.default.createDirectory(
+                    at: tree.appendingPathComponent("sub"), withIntermediateDirectories: true)
+                try Data("a".utf8).write(to: tree.appendingPathComponent("a.txt"))
+                try Data("b".utf8).write(to: tree.appendingPathComponent("sub/b.txt"))
+                let target = root.appendingPathComponent("target")
+
+                let outcome = runSynchronously(Transfer.plan([tree], into: target, kind: .copy))
+                Harness.expect(outcome.failed.isEmpty, "the copy itself went through")
+                let there = target.appendingPathComponent("tree/sub")
+                try Data("theirs".utf8).write(to: there.appendingPathComponent("since.txt"))
+
+                // The bug: the folder was taken back with whatever was in it by
+                // then, for good where there is no trash.
+                _ = TransferUndo.run(outcome, kind: .copy, fileManager: TrashlessFileManager())
+
+                Harness.expectEqual(
+                    text(there.appendingPathComponent("since.txt")), "theirs",
+                    "what somebody put there since is still there")
+                Harness.expectEqual(names(in: there), ["since.txt"], "without the copy beside it")
+                Harness.expectEqual(
+                    names(in: target.appendingPathComponent("tree")), ["sub"],
+                    "and without the one further up")
+                Harness.expectEqual(
+                    text(tree.appendingPathComponent("a.txt")), "a", "the original is untouched")
+            }
+        }
+
+        Harness.suite("undo: two folders that were copied into one are both taken back") {
+            try withSandbox(["one", "two", "to"], directories: ["one", "two", "to"]) { root in
+                let first = root.appendingPathComponent("one/tree")
+                let second = root.appendingPathComponent("two/tree")
+                for folder in [first, second.appendingPathComponent("sub")] {
+                    try FileManager.default.createDirectory(
+                        at: folder, withIntermediateDirectories: true)
+                }
+                try Data("x".utf8).write(to: first.appendingPathComponent("x.txt"))
+                try Data("y".utf8).write(to: second.appendingPathComponent("sub/y.txt"))
+                let to = root.appendingPathComponent("to")
+
+                // The second folder finds the first one already there, so one
+                // folder holds what came from both.
+                let outcome = runSynchronously(
+                    Transfer.plan([first, second], into: to, kind: .copy))
+                Harness.expectEqual(names(in: to), ["tree"], "both went into one folder")
+                _ = TransferUndo.run(outcome, kind: .copy, fileManager: TrashlessFileManager())
+
+                Harness.expectEqual(names(in: to), [], "nothing is left of either")
+            }
+        }
+
+        Harness.suite("undo: what a copy replaced comes back") {
+            try withSandbox(
+                ["a.txt", "target", "trash"], directories: ["target", "trash"]
+            ) { root in
+                let target = root.appendingPathComponent("target")
+                let existing = target.appendingPathComponent("a.txt")
+                try Data("old".utf8).write(to: existing)
+                let manager = OwnTrashFileManager(trash: root.appendingPathComponent("trash"))
+
+                let plan = Transfer.plan(
+                    [root.appendingPathComponent("a.txt")], into: target, kind: .copy)
+                let outcome = runSynchronously(
+                    plan, resolutions: [existing: .replace], fileManager: manager)
+                Harness.expectEqual(text(existing), "x", "the new one is in place")
+
+                _ = TransferUndo.run(outcome, kind: .copy, fileManager: manager)
+                Harness.expectEqual(text(existing), "old", "and undo puts the old one back")
+            }
+        }
+    }
+
+    /// What a file says, or nil when there is none.
+    private static func text(_ url: URL) -> String? {
+        try? String(contentsOf: url, encoding: .utf8)
+    }
+
+    /// What is in a folder, in an order that does not depend on the disk.
+    private static func names(in folder: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+    }
+}
+
+/// A FileManager whose trash is a folder of the check's own.
+///
+/// What undo throws away can be looked at that way, and running the checks puts
+/// nothing into the trash of whoever runs them.
+private final class OwnTrashFileManager: FileManager {
+    private let trash: URL
+
+    init(trash: URL) {
+        self.trash = trash
+        super.init()
+    }
+
+    override func url(
+        for directory: FileManager.SearchPathDirectory,
+        in domain: FileManager.SearchPathDomainMask,
+        appropriateFor url: URL?,
+        create shouldCreate: Bool
+    ) throws -> URL {
+        guard directory != .trashDirectory else { return trash }
+        return try super.url(
+            for: directory, in: domain, appropriateFor: url, create: shouldCreate)
+    }
+
+    override func trashItem(
+        at url: URL,
+        resultingItemURL outResultingURL: AutoreleasingUnsafeMutablePointer<NSURL?>?
+    ) throws {
+        // Two files of one name can be thrown away one after the other, and a
+        // trash takes both.
+        let landed = trash.appendingPathComponent("\(UUID().uuidString) \(url.lastPathComponent)")
+        try moveItem(at: url, to: landed)
+        outResultingURL?.pointee = landed as NSURL
+    }
+}
