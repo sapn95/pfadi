@@ -585,6 +585,15 @@ tries the trash first, because an undo that can itself be undone is the better
 one, and where there is no trash it removes the folder it just made. It used to
 report that the volume has no trash and leave the folder sitting there.
 
+**⌘Z after a copy or a move takes a folder away only once it is empty.** Not
+everything can always go back: the stick the files came from has been pulled
+out, or a name is in use again. After a move the file at the far end is then the
+only one there is, so it stays, the folder it is in stays with it, and the band
+says which ones and why. It used to remove that folder all the same, which on a
+share was for good. When a folder cannot be made again where it came from, the
+empty ones at the far end stay too. And what somebody has put into a copied
+folder since is not undo's to take, so that folder stays as well.
+
 **A read-only volume has no trash and no delete either.** A mounted disk image,
 and a share mounted for reading, report `volumeIsReadOnly` and throw the same
 refusal for the trash that a filer does. So the question the missing trash leads
