@@ -1124,6 +1124,7 @@ enum LayoutCheck {
         selectingAll(in: window, fixture: fixture)
         knownConnections()
         dropping(in: window, fixture: fixture)
+        undoingAMove(in: window, fixture: fixture)
         sorting(in: window, fixture: fixture)
         showingInFinder(in: window, fixture: fixture)
         openingFolders(in: window, fixture: fixture)
@@ -1925,6 +1926,60 @@ enum LayoutCheck {
         expect(
             browser.canWrite(into: browser.currentDirectory),
             "and the folder on screen keeps the answer its own listing gave")
+    }
+
+    /// ⌘Z after a move, when a file has nowhere to go back to.
+    ///
+    /// Through the window's own undo, because that is where it went wrong: the
+    /// folder the move had made was thrown away whether or not the files had
+    /// gone back, and what had not gone back went with it. After a move that is
+    /// the only one there is.
+    private static func undoingAMove(in window: BrowserWindow, fixture: URL) {
+        let browser = window.browser
+        let manager = FileManager.default
+        let album = fixture.appendingPathComponent("album")
+        let archive = fixture.appendingPathComponent("archive")
+        for folder in [album, archive] {
+            try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer {
+            for folder in [album, archive] { try? manager.removeItem(at: folder) }
+        }
+        let home = album.appendingPathComponent("photo.txt")
+        let arrived = archive.appendingPathComponent("album/photo.txt")
+        manager.createFile(atPath: home.path, contents: Data("the only one".utf8))
+
+        browser.navigate(to: fixture)
+        settle(until: { browser.listedDirectory?.path == fixture.path })
+        expect(
+            browser.drop([album], into: archive, kind: .move),
+            "a folder dropped as a move is accepted")
+        settle(until: { browser.statusLine.contains("moved, 2 items") }, seconds: 10)
+        expect(
+            manager.fileExists(atPath: arrived.path) && !manager.fileExists(atPath: album.path),
+            "and it is over there and no longer here, got \(browser.statusLine)")
+
+        // Somebody uses the name again before anybody thinks of undoing it.
+        try? manager.createDirectory(at: album, withIntermediateDirectories: true)
+        manager.createFile(atPath: home.path, contents: Data("a newer one".utf8))
+
+        guard let undo = browser.undoManager, undo.canUndo else {
+            failures += 1
+            print("  FAIL the move can be undone")
+            return
+        }
+        undo.undo()
+        settle(seconds: 0.4)
+        expect(
+            (try? String(contentsOf: arrived, encoding: .utf8)) == "the only one",
+            "⌘Z leaves the file it could not put back, and the folder that file is in")
+        expect(
+            (try? String(contentsOf: home, encoding: .utf8)) == "a newer one",
+            "and the one that has the name now is untouched")
+        expect(
+            browser.bannerMessage.contains("photo.txt"),
+            "and the band says which one stayed, got \(browser.bannerMessage)")
+        browser.dismissNotice()
     }
 
     /// What another application's "Reveal in Finder" ends up doing here.
