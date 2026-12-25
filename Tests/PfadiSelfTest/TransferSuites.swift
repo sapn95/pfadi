@@ -918,6 +918,23 @@ extension TransferSuites {
             }
         }
 
+        Harness.suite("undo: a copy that has gone already is nothing to report") {
+            try withSandbox(["a.txt", "b.txt", "target"], directories: ["target"]) { root in
+                let target = root.appendingPathComponent("target")
+                let files = ["a.txt", "b.txt"].map { root.appendingPathComponent($0) }
+                let outcome = runSynchronously(Transfer.plan(files, into: target, kind: .copy))
+                Harness.expectEqual(names(in: target), ["a.txt", "b.txt"], "both arrived")
+
+                // Deleted by hand before anybody pressed ⌘Z.
+                try FileManager.default.removeItem(at: target.appendingPathComponent("a.txt"))
+                let left = TransferUndo.run(
+                    outcome, kind: .copy, fileManager: TrashlessFileManager())
+
+                Harness.expectEqual(names(in: target), [], "the other one is taken back")
+                Harness.expect(left.isEmpty, "and nothing is said about the first, got \(left)")
+            }
+        }
+
         Harness.suite("undo: what a copy replaced comes back") {
             try withSandbox(
                 ["a.txt", "target", "trash"], directories: ["target", "trash"]
