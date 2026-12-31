@@ -306,6 +306,28 @@ public enum FileOperations {
         }
     }
 
+    /// Removes a folder, but only when there is nothing in it.
+    ///
+    /// `rmdir` rather than a look inside and `removeItem` after it. The system
+    /// refuses a folder that holds something, so no file can arrive between the
+    /// two and go with the folder, and nothing in this call can take more than
+    /// the folder itself. That is why it needs no trash either.
+    public static func removeEmptyFolder(_ url: URL) throws {
+        let refusal = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return EINVAL }
+            return rmdir(path) == 0 ? 0 : errno
+        }
+        guard refusal != 0 else { return }
+        // Two numbers for one answer. Which of them comes back depends on the
+        // filesystem.
+        let why =
+            refusal == ENOTEMPTY || refusal == EEXIST
+            ? "there is still something in it" : String(cString: strerror(refusal))
+        throw NSError(
+            domain: NSPOSIXErrorDomain, code: Int(refusal),
+            userInfo: [NSLocalizedDescriptionKey: why])
+    }
+
     /// Why deleting outright is not on offer, in a form that can be said.
     ///
     /// Three answers rather than a flag, because they are three different
